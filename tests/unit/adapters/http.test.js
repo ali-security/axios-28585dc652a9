@@ -4004,6 +4004,160 @@ describe('supports http with nodejs', () => {
       }
     });
 
+    it('should use a custom DNS lookup for HTTP/2 connections', async () => {
+      const server = await startHTTPServer(
+        (req, res) => {
+          res.end('OK');
+        },
+        {
+          useHTTP2: true,
+          port: 0,
+        }
+      );
+      let lookupCalls = 0;
+
+      try {
+        const http2Axios = createHttp2Axios(`https://custom-host.axios:${server.address().port}`);
+        const { data } = await http2Axios.get('/', {
+          proxy: false,
+          lookup: async () => {
+            lookupCalls++;
+            return '127.0.0.1';
+          },
+        });
+
+        assert.strictEqual(data, 'OK');
+        assert.ok(lookupCalls > 0);
+      } finally {
+        await stopHTTPServer(server);
+      }
+    });
+
+    it('should not bypass a custom DNS lookup that blocks an HTTP/2 destination', async () => {
+      const server = await startHTTPServer(
+        (req, res) => {
+          res.end('reached');
+        },
+        {
+          useHTTP2: true,
+          port: 0,
+        }
+      );
+      let lookupCalls = 0;
+      let requests = 0;
+
+      server.on('stream', () => {
+        requests++;
+      });
+
+      try {
+        const http2Axios = createHttp2Axios(`https://localhost:${server.address().port}`);
+
+        await assert.rejects(
+          http2Axios.get('/', {
+            proxy: false,
+            timeout: 5000,
+            lookup: (hostname, opt, cb) => {
+              lookupCalls++;
+              cb(new Error(`lookup blocked ${hostname}`));
+            },
+          })
+        );
+
+        assert.ok(lookupCalls > 0);
+        assert.strictEqual(requests, 0);
+      } finally {
+        await stopHTTPServer(server);
+      }
+    });
+
+    it('should reuse an HTTP/2 session with the same custom DNS lookup', async () => {
+      const server = await startHTTPServer(
+        (req, res) => {
+          res.end('OK');
+        },
+        {
+          useHTTP2: true,
+          port: 0,
+        }
+      );
+      let sessions = 0;
+      const lookup = async () => '127.0.0.1';
+
+      server.on('session', () => {
+        sessions++;
+      });
+
+      try {
+        const http2Axios = axios.create({
+          baseURL: `https://custom-host.axios:${server.address().port}`,
+          httpVersion: 2,
+          proxy: false,
+          lookup,
+          http2Options: {
+            rejectUnauthorized: false,
+            sessionTimeout: 10000,
+          },
+        });
+
+        await http2Axios.get('/one');
+        await http2Axios.get('/two');
+
+        assert.strictEqual(sessions, 1);
+      } finally {
+        await stopHTTPServer(server);
+      }
+    });
+
+    it('should reject HTTP/2 connection failures without an uncaught session error', async () => {
+      await assert.rejects(
+        axios.get('https://127.0.0.1:1/', {
+          httpVersion: 2,
+          proxy: false,
+          timeout: 1000,
+          http2Options: {
+            rejectUnauthorized: false,
+          },
+        })
+      );
+    });
+
+    it('should not silently connect directly to the target when an HTTP/2 request selects a proxy', async () => {
+      const server = await startHTTPServer(
+        (req, res) => {
+          res.end('unexpected');
+        },
+        {
+          useHTTP2: true,
+          port: 0,
+        }
+      );
+      let sessions = 0;
+
+      server.on('session', () => {
+        sessions++;
+      });
+
+      try {
+        const http2Axios = createHttp2Axios(`https://localhost:${server.address().port}`);
+
+        await assert.rejects(
+          http2Axios.get('/', {
+            timeout: 1000,
+            proxy: {
+              protocol: 'http',
+              host: '127.0.0.1',
+              port: 1,
+            },
+          })
+        );
+
+        assert.strictEqual(sessions, 0);
+      } finally {
+        await stopHTTPServer(server);
+      }
+    });
+
     it('should support request payload', async () => {
       const server = await startHTTPServer(null, {
         useHTTP2: true,

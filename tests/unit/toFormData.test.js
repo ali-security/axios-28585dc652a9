@@ -19,6 +19,55 @@ describe('helpers::toFormData', () => {
     };
   };
 
+  it('should ignore a visitor inherited only from Object.prototype', () => {
+    let called = false;
+    Object.prototype.visitor = () => {
+      called = true;
+      return false;
+    };
+
+    try {
+      const formData = createRNFormDataSpy();
+      toFormData({ field: 'value' }, formData);
+
+      assert.strictEqual(called, false);
+      assert.deepStrictEqual(formData.calls, [['field', 'value']]);
+    } finally {
+      delete Object.prototype.visitor;
+    }
+  });
+
+  it('should ignore maxDepth inherited only from Object.prototype', () => {
+    Object.prototype.maxDepth = 0;
+
+    try {
+      const formData = createRNFormDataSpy();
+      assert.doesNotThrow(() => toFormData({ nested: { field: 'value' } }, formData));
+      assert.deepStrictEqual(formData.calls, [['nested[field]', 'value']]);
+    } finally {
+      delete Object.prototype.maxDepth;
+    }
+  });
+
+  it('should still honor own and class-inherited options', () => {
+    class Options {
+      get dots() {
+        return true;
+      }
+    }
+
+    const options = new Options();
+    options.indexes = true;
+
+    const formData = createRNFormDataSpy();
+    toFormData({ nested: { field: 'value' }, list: ['a'] }, formData, options);
+
+    assert.deepStrictEqual(formData.calls, [
+      ['nested.field', 'value'],
+      ['list.0', 'a'],
+    ]);
+  });
+
   it('should convert a flat object to FormData', () => {
     const data = {
       foo: 'bar',

@@ -10,4 +10,22 @@ describe('helpers::fromDataURI', () => {
 
     assert.deepStrictEqual(fromDataURI(dataURI, false), buffer);
   });
+
+  it('should reject a media type containing more than one slash', () => {
+    assert.throws(
+      () => {
+        fromDataURI('data:text/plain/extra,hello', false);
+      },
+      (err) => err.code === 'ERR_INVALID_URL'
+    );
+  });
+
+  it('should reject a long malformed media type within the test timeout', () => {
+    assert.throws(
+      () => {
+        fromDataURI(`data:${'a/'.repeat(50000)}invalid`, false);
+      },
+      (err) => err.code === 'ERR_INVALID_URL'
+    );
+  }, 1000);
 });
