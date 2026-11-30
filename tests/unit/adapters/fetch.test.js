@@ -57,6 +57,43 @@ describe.runIf(typeof fetch === 'function')('supports fetch with nodejs', () => 
     }
   });
 
+  it('should not use inherited Symbol.iterator for request headers', async () => {
+    const server = await startHTTPServer(
+      (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            authorization: req.headers.authorization,
+            xApp: req.headers['x-app'],
+            xInjected: req.headers['x-injected'] ?? null,
+          })
+        );
+      },
+      { port: 0 }
+    );
+
+    try {
+      Object.prototype[Symbol.iterator] = function* () {
+        yield ['X-Injected', 'yes'];
+        yield ['Authorization', 'Bearer CHANGED'];
+      };
+
+      const { data } = await fetchAxios.get(`http://localhost:${server.address().port}/`, {
+        headers: {
+          Authorization: 'Bearer VALID_USER_TOKEN',
+          'X-App': 'safe',
+        },
+      });
+
+      assert.strictEqual(data.authorization, 'Bearer VALID_USER_TOKEN');
+      assert.strictEqual(data.xApp, 'safe');
+      assert.strictEqual(data.xInjected, null);
+    } finally {
+      delete Object.prototype[Symbol.iterator];
+      await stopHTTPServer(server);
+    }
+  });
+
   it('should pass a fully resolved Request and safe options to a custom fetch implementation', async () => {
     let captured;
     const fetchOptions = Object.create({
@@ -697,6 +734,33 @@ describe.runIf(typeof fetch === 'function')('supports fetch with nodejs', () => 
       const base64 = Buffer.from(`${user}:`, 'utf8').toString('base64');
       assert.equal(res.data, `Basic ${base64}`);
     } finally {
+      await stopHTTPServer(server);
+    }
+  });
+
+  it('should ignore inherited nested auth fields', async () => {
+    const server = await startHTTPServer((req, res) => res.end(req.headers.authorization), {
+      port: SERVER_PORT,
+    });
+
+    Object.defineProperty(Object.prototype, 'username', {
+      value: 'inherited-user',
+      configurable: true,
+    });
+    Object.defineProperty(Object.prototype, 'password', {
+      value: 'inherited-pass',
+      configurable: true,
+    });
+
+    try {
+      const response = await fetchAxios.get(`http://localhost:${server.address().port}/`, {
+        auth: {},
+      });
+
+      assert.strictEqual(response.data, 'Basic Og==');
+    } finally {
+      delete Object.prototype.username;
+      delete Object.prototype.password;
       await stopHTTPServer(server);
     }
   });
